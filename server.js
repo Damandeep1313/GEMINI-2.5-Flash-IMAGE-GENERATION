@@ -1,10 +1,9 @@
 import express from "express";
 import "dotenv/config";
-import multer from "multer";
-import fs from "node:fs";
 import morgan from "morgan";
 import { v2 as cloudinary } from "cloudinary";
 import { GoogleGenAI } from "@google/genai";
+import fetch from "node-fetch";
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -12,7 +11,6 @@ const port = process.env.PORT || 3000;
 // Middleware
 app.use(express.json({ limit: "10mb" }));
 app.use(morgan("dev"));
-const upload = multer({ dest: "/tmp" });
 
 // Cloudinary config
 cloudinary.config({
@@ -75,23 +73,27 @@ app.post("/generate-image", async (req, res) => {
 
 /**
  * POST /edit-image
- * Multipart: prompt, file
+ * JSON: { prompt, image_url }
  */
-app.post("/edit-image", upload.single("file"), async (req, res) => {
+app.post("/edit-image", async (req, res) => {
   try {
-    const prompt = req.body.prompt;
-    const filePath = req.file?.path;
+    const { prompt, image_url } = req.body;
+    console.log("👉 Edit request:", { prompt, image_url });
 
-    console.log("👉 Edit request:", { prompt, file: filePath });
-    if (!prompt || !filePath) {
-      return res.status(400).json({ error: "Missing prompt or file" });
+    if (!prompt || !image_url) {
+      return res.status(400).json({ error: "Missing prompt or image_url" });
     }
 
-    const base64 = fs.readFileSync(filePath).toString("base64");
+    // Fetch image from provided URL
+    const response = await fetch(image_url);
+    if (!response.ok) throw new Error("Failed to fetch image from URL");
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+    const base64 = buffer.toString("base64");
 
     const contents = [
       { text: prompt },
-      { inlineData: { mimeType: req.file.mimetype, data: base64 } },
+      { inlineData: { mimeType: response.headers.get("content-type"), data: base64 } },
     ];
 
     const result = await genAI.models.generateContent({
@@ -104,11 +106,11 @@ app.post("/edit-image", upload.single("file"), async (req, res) => {
     );
     if (!part) return res.status(500).json({ error: "No edited image returned" });
 
-    const buffer = Buffer.from(part.inlineData.data, "base64");
+    const editedBuffer = Buffer.from(part.inlineData.data, "base64");
     const filename = `edit_${Date.now()}`;
 
     console.log("⚡ Uploading edited image to Cloudinary...");
-    const url = await uploadToCloudinary(buffer, filename);
+    const url = await uploadToCloudinary(editedBuffer, filename);
 
     console.log("✅ Edited image available at:", url);
     res.json({ message: "Image edited", url });
